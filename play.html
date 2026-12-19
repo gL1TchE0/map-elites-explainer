@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Palette Talent Show: play MAP-Elites</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2e0db;
+    --accent: #2f5bea; --good: #18a058; --warn: #e0a100; --bad: #d03b3b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 18px 28px 4px; }
+  h1 { font-size: 21px; margin: 0; }
+  header p { margin: 2px 0 0; color: var(--muted); }
+  main { display: grid; grid-template-columns: minmax(380px, 600px) minmax(340px, 1fr); gap: 20px; padding: 14px 28px 28px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  small.muted { font-size: 12.5px; }
+
+  /* trophy wall */
+  .mapwrap { display: grid; grid-template-columns: 22px 1fr; grid-template-rows: 1fr 22px; gap: 4px; }
+  .ylab { writing-mode: vertical-rl; transform: rotate(180deg); text-align: center; color: var(--muted); font-size: 12px; }
+  .xlab { grid-column: 2; text-align: center; color: var(--muted); font-size: 12px; }
+  .wall { position: relative; }
+  #grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; aspect-ratio: 1; }
+  .cell { position: relative; border-radius: 4px; background: #ebe9e3; display: flex; overflow: hidden; outline: 2px solid transparent; outline-offset: 0; transition: outline-color .5s; }
+  .cell span { flex: 1; }
+  .cell.flash-new { outline-color: var(--good); transition: none; }
+  .cell.flash-improved { outline-color: var(--warn); transition: none; }
+  .cell.target { outline: 3px solid var(--accent) !important; outline-offset: 2px; z-index: 2; animation: pulse 0.9s infinite alternate; }
+  .cell.parent { outline: 3px dashed var(--ink) !important; outline-offset: 1px; z-index: 2; }
+  .cell.best { box-shadow: inset 0 0 0 3px #fff, 0 0 0 2px var(--warn); }
+  @keyframes pulse { from { box-shadow: 0 0 0 4px rgba(47,91,234,.15); } to { box-shadow: 0 0 0 9px rgba(47,91,234,.35); } }
+  svg#arrow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: -2px; }
+
+  /* stage */
+  .round { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent); }
+  #narration { margin: 4px 0 14px; }
+  .versus { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-height: 132px; }
+  .card h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .swatch { display: flex; height: 54px; border-radius: 6px; overflow: hidden; }
+  .swatch span { flex: 1; }
+  .score { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 6px; }
+  .empty { height: 54px; border-radius: 6px; border: 2px dashed var(--line); display: grid; place-items: center; color: var(--muted); font-size: 13px; }
+  .vs { font-weight: 700; color: var(--muted); }
+  .category { background: #eef2fe; border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-size: 14px; }
+  .buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+  button { font: inherit; padding: 8px 16px; border-radius: 8px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.crown { background: var(--good); border-color: var(--good); color: #fff; }
+  button.home { background: #fff; border-color: var(--bad); color: var(--bad); }
+  #feedback { margin-top: 12px; padding: 10px 12px; border-radius: 8px; display: none; }
+  #feedback.right { display: block; background: #e8f6ee; }
+  #feedback.wrong { display: block; background: #fdecec; }
+  #feedback.info { display: block; background: #f1f0ec; }
+  .stats { display: flex; gap: 18px; margin-top: 14px; font-size: 13px; color: var(--muted); }
+  .stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  #auto { display: none; margin-top: 12px; align-items: center; gap: 10px; flex-wrap: wrap; }
+  label { color: var(--muted); display: flex; gap: 6px; align-items: center; font-size: 13px; }
+
+  /* one trophy comparison */
+  .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+  .big { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  @media (max-width: 920px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <a href="home.html" style="display:inline-block;font-size:13px;color:#2f5bea;text-decoration:none;margin-bottom:4px">&larr; All demos</a>
+  <h1>The Palette Talent Show</h1>
+  <p>Learn MAP-Elites by running it yourself. You are the judge.</p>
+</header>
+<main>
+  <section class="panel">
+    <h2>The trophy wall: 100 prize categories</h2>
+    <div class="mapwrap">
+      <div class="ylab">soft contrast &larr; &nbsp; &rarr; bold contrast</div>
+      <div class="wall">
+        <div id="grid"></div>
+        <svg id="arrow"><defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1d1d1f"/></marker></defs><path id="arrowpath" fill="none" stroke="#1d1d1f" stroke-width="2.5" marker-end="url(#ah)"/></svg>
+      </div>
+      <div class="xlab">cool colors &larr; &nbsp; &rarr; warm colors</div>
+    </div>
+    <div class="legend">
+      <span><i style="outline:3px solid var(--accent)"></i>category the contestant competes in</span>
+      <span><i style="outline:3px dashed var(--ink)"></i>its parent</span>
+      <span><i style="background:var(--good)"></i>new trophy filled</span>
+      <span><i style="background:var(--warn)"></i>champion replaced</span>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <div class="round" id="round">Welcome</div>
+      <div id="narration"></div>
+
+      <div id="stage" style="display:none">
+        <div class="category" id="category"></div>
+        <div class="versus">
+          <div class="card"><h3>Contestant</h3><div id="c-sw"></div><div class="score" id="c-score"></div></div>
+          <div class="vs">vs</div>
+          <div class="card"><h3>Current champion</h3><div id="i-sw"></div><div class="score" id="i-score"></div></div>
+        </div>
+        <div class="buttons" id="judge">
+          <button class="crown" id="btn-crown">Give it the trophy</button>
+          <button class="home" id="btn-home">Send it home</button>
+        </div>
+        <div id="feedback"></div>
+      </div>
+
+      <div class="buttons" style="margin-top:12px">
+        <button class="primary" id="btn-next">Start the show</button>
+      </div>
+
+      <div id="auto">
+        <button class="primary" id="btn-run">Run</button>
+        <label>Speed <input id="speed" type="range" min="1" max="30" value="3"></label>
+        <button id="btn-restart">Start over</button>
+      </div>
+
+      <div class="stats">
+        <span>Contestants judged: <b id="s-seen">0</b></span>
+        <span>Trophies filled: <b id="s-filled">0</b>/100</span>
+        <span>Your correct calls: <b id="s-correct">0</b>/<b id="s-calls">0</b></span>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:16px">
+      <h2>Why 100 trophies instead of one?</h2>
+      <div class="muted" style="font-size:13.5px">A normal optimizer runs a show with a single trophy: only the highest score overall survives. Same contestants, very different result:</div>
+      <div class="compare">
+        <div class="card">
+          <h3>One-trophy show</h3>
+          <div id="one-sw"></div>
+          <div class="big">1 <span class="muted" style="font-size:14px;font-weight:400">palette kept</span></div>
+          <small class="muted" id="one-note">No contestants yet.</small>
+        </div>
+        <div class="card">
+          <h3>MAP-Elites show</h3>
+          <div id="many-sw" style="display:grid;grid-template-columns:repeat(10,1fr);gap:2px;height:84px"></div>
+          <div class="big"><span id="many-n">0</span> <span class="muted" style="font-size:14px;font-weight:400">palettes kept</span></div>
+          <small class="muted">One good palette for every kind of palette.</small>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="mapelites.js"></script>
+<script src="palette.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const WARM = ['Icy', 'Icy', 'Cool', 'Cool', 'Mild', 'Mild', 'Warm', 'Warm', 'Hot', 'Hot'];
+const CONTRAST = ['flat', 'flat', 'soft', 'soft', 'medium', 'medium', 'bold', 'bold', 'punchy', 'punchy'];
+const RANDOM_ROUNDS = 3, CHILD_ROUNDS = 7, AUDITIONS = 200;
+
+let me, phase, round, cand, seen, correct, calls, running;
+const cells = [];
+
+// ------------------------------------------------------------ grid
+for (let row = 9; row >= 0; row--) {
+  for (let col = 0; col < 10; col++) {
+    const el = document.createElement('div');
+    el.className = 'cell';
+    cells[col * 10 + row] = el;     // = MapElites.cellIndex([warmth, contrast])
+    $('grid').appendChild(el);
+  }
+}
+
+const sorted = (g) => [...g].sort((a, b) => a.l - b.l);
+const swatch = (g) => `<div class="swatch">${sorted(g).map((c) => `<span style="background:${Palette.toHex(c)}"></span>`).join('')}</div>`;
+const catName = (cell) => { const [x, y] = me.cellCoords(cell); return `${WARM[x]} &amp; ${CONTRAST[y]}`; };
+const catPos = (cell) => { const [x, y] = me.cellCoords(cell); return `column ${x + 1}, row ${y + 1}`; };
+
+function renderWall() {
+  const flashes = new Map(me.lastEvents.map((e) => [e.cell, e.outcome]));
+  const best = me.best();
+  cells.forEach((el, i) => {
+    const e = me.archive.get(i);
+    el.classList.toggle('target', !!cand && cand.cell === i);
+    el.classList.toggle('parent', !!cand && cand.parentCell === i);
+    el.classList.toggle('best', !!best && best.cell === i && phase === 'auto');
+    if (flashes.has(i)) {
+      el.classList.remove('flash-new', 'flash-improved');
+      void el.offsetWidth;
+      el.classList.add('flash-' + flashes.get(i));
+      setTimeout(() => el.classList.remove('flash-new', 'flash-improved'), 80);
+    }
+    if (!e) { if (el._born !== -1) { el.innerHTML = ''; el._born = -1; } return; }
+    if (el._born !== e.born) {
+      el._born = e.born;
+      el.innerHTML = sorted(e.genome).map((c) => `<span style="background:${Palette.toHex(c)}"></span>`).join('');
+    }
+  });
+  me.lastEvents = [];
+  drawArrow();
+  renderStats();
+}
+
+function drawArrow() {
+  const path = $('arrowpath');
+  if (!cand || cand.parentCell == null || cand.parentCell === cand.cell) { path.setAttribute('d', ''); return; }
+  const wall = $('grid').getBoundingClientRect();
+  const centre = (i) => { const r = cells[i].getBoundingClientRect(); return [r.left - wall.left + r.width / 2, r.top - wall.top + r.height / 2]; };
+  const [x1, y1] = centre(cand.parentCell), [x2, y2] = centre(cand.cell);
+  const len = Math.hypot(x2 - x1, y2 - y1), back = Math.min(14, len / 3);
+  path.setAttribute('d', `M${x1} ${y1}L${x2 - (x2 - x1) / len * back} ${y2 - (y2 - y1) / len * back}`);
+}
+
+function renderStats() {
+  $('s-seen').textContent = seen;
+  $('s-filled').textContent = me.archive.size;
+  $('s-correct').textContent = correct;
+  $('s-calls').textContent = calls;
+  const best = me.best();
+  $('one-sw').innerHTML = best ? swatch(best.genome) : '<div class="empty">empty</div>';
+  $('one-note').textContent = best ? `Score ${best.fitness.toFixed(2)}. Every other palette is thrown away.` : 'No contestants yet.';
+  $('many-n').textContent = me.archive.size;
+  let mini = '';
+  for (let row = 9; row >= 0; row--) for (let col = 0; col < 10; col++) {
+    const e = me.archive.get(col * 10 + row);
+    mini += e ? `<span style="display:flex">${sorted(e.genome).map((c) => `<i style="flex:1;background:${Palette.toHex(c)}"></i>`).join('')}</span>`
+              : '<span style="background:#ebe9e3"></span>';
+  }
+  $('many-sw').innerHTML = mini;
+}
+
+// ------------------------------------------------------------ the show
+function setText(roundLabel, html) { $('round').textContent = roundLabel; $('narration').innerHTML = html; }
+
+function restart() {
+  running = false;
+  me = new MapElites({
+    gridSize: [10, 10],
+    randomSolution: Palette.randomPalette,
+    mutate: Palette.mutatePalette,
+    evaluate: Palette.evaluatePalette,
+    initialSamples: AUDITIONS, batchSize: 50, seed: Math.floor(Math.random() * 1e9),
+  });
+  phase = 'intro'; round = 0; cand = null; seen = 0; correct = 0; calls = 0;
+  $('stage').style.display = 'none';
+  $('auto').style.display = 'none';
+  $('btn-next').style.display = '';
+  $('btn-next').textContent = 'Start the show';
+  setText('Welcome', `
+    <p>We want lots of <b>good</b> color palettes of <b>every kind</b>, so this talent show has <b>100 prize categories</b>, one per square on the wall.
+    Left to right, palettes get warmer; bottom to top, they get more contrast.</p>
+    <p>Each category has one trophy. Its holder, the <b>champion</b>, is the best palette seen so far <i>of that kind</i>.
+    Every new contestant is sent to its own category and challenges only that champion.</p>
+    <p><b>The one rule:</b> a contestant wins the trophy if the trophy is empty, or if its score beats the champion's score. Otherwise it goes home.</p>`);
+  renderWall();
+}
+
+function nextContestant() {
+  $('feedback').className = '';
+  let genome, parentCell = null;
+  if (phase === 'random') {
+    genome = Palette.randomPalette(me.rng);
+  } else {
+    const parent = me.selectParent();
+    genome = Palette.mutatePalette(parent.genome, me.rng);
+    parentCell = parent.cell;
+  }
+  cand = me.consider(genome, parentCell);
+  seen++;
+
+  if (phase === 'random') {
+    setText(`Round ${round + 1} of ${RANDOM_ROUNDS + CHILD_ROUNDS}: brand-new contestant`,
+      'A completely random palette walks in. Its warmth and contrast decide its category (blue outline on the wall). Should it get the trophy?');
+  } else {
+    const same = cand.parentCell === cand.cell;
+    setText(`Round ${round + 1} of ${RANDOM_ROUNDS + CHILD_ROUNDS}: child of a champion`,
+      `We picked a random champion (<b>dashed outline</b>) and made a slightly <b>tweaked copy</b> of it.
+       ${same ? 'The tweak was small, so the child is still the same kind of palette and challenges its own parent.'
+              : 'The tweak changed its warmth or contrast, so it <b>moved to a different category</b> (arrow).'} Should it get the trophy?`);
+  }
+
+  $('category').innerHTML = `Category: <b>${catName(cand.cell)}</b> <span class="muted">(${catPos(cand.cell)})</span>`;
+  $('c-sw').innerHTML = swatch(cand.genome);
+  $('c-score').textContent = cand.fitness.toFixed(3);
+  if (cand.incumbent) {
+    $('i-sw').innerHTML = swatch(cand.incumbent.genome);
+    $('i-score').textContent = cand.incumbent.fitness.toFixed(3);
+  } else {
+    $('i-sw').innerHTML = '<div class="empty">Empty trophy</div>';
+    $('i-score').textContent = '–';
+  }
+  $('stage').style.display = '';
+  $('judge').style.display = '';
+  $('btn-next').style.display = 'none';
+  renderWall();
+}
+
+function judge(giveTrophy) {
+  calls++;
+  const right = giveTrophy === cand.accept;
+  if (right) correct++;
+  let why;
+  if (!cand.incumbent) why = 'The trophy was <b>empty</b>, so any contestant wins it. This is how new kinds of palettes get discovered.';
+  else if (cand.accept) why = `<b>${cand.fitness.toFixed(3)} &gt; ${cand.incumbent.fitness.toFixed(3)}</b>: the challenger beats the champion and takes the trophy. The category just got better.`;
+  else why = `<b>${cand.fitness.toFixed(3)} &le; ${cand.incumbent.fitness.toFixed(3)}</b>: the champion keeps the trophy and the contestant goes home.`;
+  const fb = $('feedback');
+  fb.className = right ? 'right' : 'wrong';
+  fb.innerHTML = (right ? '<b>Correct.</b> ' : '<b>Not quite.</b> ') + why +
+    (cand.incumbent ? '<br><small class="muted">Notice: palettes in other categories don\'t matter here, even if they score higher. Each contestant only fights its own category\'s champion.</small>' : '');
+  me.commit(cand);
+  round++;
+  $('judge').style.display = 'none';
+  $('btn-next').style.display = '';
+
+  if (phase === 'random' && round === RANDOM_ROUNDS) {
+    phase = 'auditions';
+    $('btn-next').textContent = `Hold open auditions: ${AUDITIONS} random contestants`;
+  } else if (phase === 'children' && round === RANDOM_ROUNDS + CHILD_ROUNDS) {
+    phase = 'handover';
+    $('btn-next').textContent = 'Hand the job to the computer';
+  } else {
+    $('btn-next').textContent = 'Next contestant';
+  }
+  renderWall();
+}
+
+function auditions() {
+  cand = null;
+  $('stage').style.display = 'none';
+  $('btn-next').style.display = 'none';
+  setText('Open auditions', `The computer now judges <b>${AUDITIONS} random palettes</b> with the same rule you just used, so we have champions to work with...`);
+  let left = AUDITIONS;
+  const tick = () => {
+    for (let i = 0; i < 8 && left > 0; i++, left--) { me.commit(me.consider(Palette.randomPalette(me.rng))); seen++; }
+    renderWall();
+    if (left > 0) return requestAnimationFrame(tick);
+    phase = 'children';
+    setText('Auditions done', `
+      <p><b>${me.archive.size} trophies</b> are filled, but look at the edges: random palettes almost never land in the corners
+      (very cool, very warm, or very low contrast).</p>
+      <p>Now the real trick of MAP-Elites: instead of random palettes, new contestants are <b>tweaked copies of existing champions</b>.
+      A child of a champion is already good, and it sometimes lands in a neighbouring category, including empty ones.</p>`);
+    $('btn-next').style.display = '';
+    $('btn-next').textContent = 'Next contestant';
+  };
+  tick();
+}
+
+function handover() {
+  phase = 'auto';
+  cand = null;
+  $('stage').style.display = 'none';
+  $('btn-next').style.display = 'none';
+  $('auto').style.display = 'flex';
+  setText('The computer takes over', `
+    <p>You just ran MAP-Elites by hand. The computer repeats <b>exactly the same loop</b>, thousands of times:</p>
+    <ol style="margin:0 0 8px;padding-left:20px">
+      <li>pick a random champion,</li><li>make a tweaked copy,</li>
+      <li>send it to its category,</li><li>give it the trophy if the trophy is empty or it scores higher.</li>
+    </ol>
+    <p>Press <b>Run</b> and watch the empty edges fill in and the palettes improve. The gold-outlined square is the single best palette, the only one a one-trophy show would keep.</p>`);
+  renderWall();
+}
+
+function loop() {
+  if (!running) return;
+  const before = me.evaluations;
+  const events = [];
+  for (let i = 0; i < Number($('speed').value); i++) { me.step(); events.push(...me.lastEvents); }
+  me.lastEvents = events;
+  seen += me.evaluations - before;
+  renderWall();
+  requestAnimationFrame(loop);
+}
+
+$('btn-next').onclick = () => {
+  if (phase === 'intro') { phase = 'random'; nextContestant(); }
+  else if (phase === 'auditions') auditions();
+  else if (phase === 'handover') handover();
+  else nextContestant();
+};
+$('btn-crown').onclick = () => judge(true);
+$('btn-home').onclick = () => judge(false);
+$('btn-run').onclick = () => { running = !running; $('btn-run').textContent = running ? 'Pause' : 'Run'; if (running) loop(); };
+$('btn-restart').onclick = () => { $('btn-run').textContent = 'Run'; restart(); };
+window.onresize = drawArrow;
+restart();
+</script>
+</body>
+</html>

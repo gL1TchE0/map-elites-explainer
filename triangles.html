@@ -1,0 +1,632 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3-Triangle Icon Maker: MAP-Elites</title>
+<!-- React, htm (JSX-like templates without a build step) and Tailwind load from a CDN: needs internet. -->
+<script src="https://cdn.tailwindcss.com/3.4.16"></script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/htm@3.1.1/dist/htm.umd.js"></script>
+<style>
+  body { background: #0b1120; }
+  input[type=range] { accent-color: #3b82f6; width: 100%; }
+</style>
+</head>
+<body class="text-slate-200 text-sm">
+<div id="root"></div>
+
+<script src="mapelites.js"></script>
+<script src="triangles.js"></script>
+<script>
+'use strict';
+const { useState, useEffect, useRef } = React;
+const html = htm.bind(React.createElement);
+
+// =====================================================================
+// Engine: the archive, the plain GA, the scheduler and all canvas
+// animation live here, outside React. React only renders the side panels.
+// =====================================================================
+const BLUE = '#3B82F6', GREEN = '#22c55e', RED = '#ef4444', GOLD = '#facc15';
+
+function thumbOf(obj) {               // cached 128 px render of a genome-holder
+  if (!obj._thumb) {
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    Tri.draw(c.getContext('2d'), obj.genome, 128);
+    obj._thumb = c;
+  }
+  return obj._thumb;
+}
+const fitColor = (f) => `hsl(${Math.max(0, Math.min(120, (f - 20) * 1.8))}, 75%, 50%)`;
+const ease = (t) => 1 - Math.pow(1 - t, 3);
+const clamp01 = (t) => Math.max(0, Math.min(1, t));
+
+class Engine {
+  constructor() {
+    this.listeners = new Set(); this.version = 0;
+    this.target = 'star'; this.N = 8; this.sigma = 0.1; this.seeds = 20; this.speed = 6;
+    this.showAncestry = true; this.canvas = null;
+    this.reset();
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  notify() {
+    if (this._pending) return;
+    this._pending = true;
+    setTimeout(() => { this._pending = false; this.version++; this.listeners.forEach((f) => f(this.version)); }, 60);
+  }
+
+  reset() {
+    const seed = Math.floor(Math.random() * 1e9);
+    this.me = new MapElites({
+      gridSize: [this.N, this.N],
+      randomSolution: Tri.randomGenome,
+      mutate: (g, r) => Tri.mutate(g, r, this.sigma),
+      evaluate: (g) => Tri.evaluate(g, this.target),
+      seed,
+    });
+    this.ga = new Tri.PlainGA(this.target, mulberry32(seed + 1));
+    this.playing = false; this.queue = []; this.anims = []; this.ffLeft = 0; this.nextAt = 0;
+    this.latest = null; this.selected = null; this.collapse = this.N; this.history = [];
+    const now = performance.now();
+    for (let i = 0; i < this.seeds; i++) {
+      const c = this.me.consider(Tri.randomGenome(this.me.rng));
+      c.extra = { parent: null };
+      if (this.me.commit(c) !== 'rejected') this.anims.push({ type: 'pop', cell: c.cell, start: now + i * 45, dur: 700 });
+    }
+    this.syncGA();
+    this.notify();
+  }
+
+  // ---------------------------------------------------------- evolution
+  /** One MAP-Elites evaluation: select a parent, mutate, evaluate, keep or discard. */
+  evaluateOnce(parentCell, mode) {
+    const me = this.me;
+    const parent = parentCell != null && me.archive.get(parentCell) ? me.archive.get(parentCell) : me.selectParent();
+    const genome = Tri.mutate(parent.genome, me.rng, this.sigma);
+    const c = me.consider(genome, parent.cell);
+    c.extra = { parent };
+    const incumbent = c.incumbent;
+    const outcome = me.commit(c);                         // 'new' | 'improved' | 'rejected'
+    const child = { genome, fitness: c.fitness, descriptors: c.descriptors, cell: c.cell };
+    this.latest = { parent, child, incumbent, outcome, n: me.evaluations };
+    this.syncGA();
+    if (mode !== 'none') {
+      const slow = mode === 'slow', full = slow || (mode === 'play' && this.speed <= 3) || mode === 'queue-full';
+      const dur = slow ? 3800 : full ? 2200 : 800;
+      this.anims.push({ type: 'duel', ev: this.latest, start: performance.now(), dur, full });
+    }
+    this.notify();
+  }
+
+  /** The GA gets the same number of evaluations: one generation (19 new children) per 19 MAP-Elites evaluations. */
+  syncGA() {
+    while (this.ga.evaluations + this.ga.size - 1 <= this.me.evaluations) this.ga.generation(this.sigma);
+  }
+
+  step1() { this.playing = false; this.anims = this.anims.filter((a) => a.type !== 'duel'); this.queue.push({ mode: 'slow' }); this.nextAt = 0; this.notify(); }
+  togglePlay() { this.playing = !this.playing; this.notify(); }
+  fastForward() { this.ffLeft += 500; this.anims = []; this.notify(); }
+  mutateSelected(times = 10) {
+    if (this.selected == null || !this.me.archive.get(this.selected)) return;
+    for (let i = 0; i < times; i++) this.queue.push({ mode: 'queue', parentCell: this.selected });
+    this.notify();
+  }
+
+  frame(now) {
+    if (this.ffLeft > 0) {
+      const k = Math.min(60, this.ffLeft);
+      for (let i = 0; i < k; i++) this.evaluateOnce(null, 'none');
+      this.ffLeft -= k;
+      this.nextAt = now + 300;
+    } else if (now >= this.nextAt) {
+      if (this.queue.length) {
+        const job = this.queue.shift();
+        this.evaluateOnce(job.parentCell, job.mode === 'slow' ? 'slow' : 'queue');
+        this.nextAt = now + (job.mode === 'slow' ? 3900 : 500);
+      } else if (this.playing) {
+        this.evaluateOnce(null, 'play');
+        this.nextAt = now + 1000 / this.speed;
+      }
+    }
+    this.anims = this.anims.filter((a) => now < a.start + a.dur);
+    this.draw(now);
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  // ---------------------------------------------------------- geometry helpers
+  layout() {
+    const cv = this.canvas, W = cv.clientWidth, n = this.collapse;
+    return { W, n, cs: W / n };
+  }
+  cellRect(cell, n = this.N, cs) {
+    const col = Math.floor(cell / n), row = cell % n;
+    return { x: col * cs, y: (n - 1 - row) * cs, w: cs, h: cs, cx: col * cs + cs / 2, cy: (n - 1 - row) * cs + cs / 2 };
+  }
+  cellAt(px, py) {
+    const { n, cs } = this.layout();
+    if (n !== this.N) return null;
+    const col = Math.floor(px / cs), row = n - 1 - Math.floor(py / cs);
+    if (col < 0 || row < 0 || col >= n || row >= n) return null;
+    return col * n + row;
+  }
+
+  /** Collapsed view: re-bin the elites into a K x K grid, keeping the best per merged cell. */
+  collapsedArchive(K) {
+    const out = new Map();
+    const bin = (d) => Math.min(K - 1, Math.floor(d * K));
+    for (const e of this.me.archive.values()) {
+      const i = bin(e.descriptors[0]) * K + bin(e.descriptors[1]);
+      if (!out.has(i) || out.get(i).fitness < e.fitness) out.set(i, e);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------- drawing
+  draw(now) {
+    const cv = this.canvas;
+    if (!cv) return;
+    const dpr = window.devicePixelRatio || 1, W = cv.clientWidth;
+    if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(W * dpr); }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, W);
+    const { n, cs } = this.layout();
+    const collapsed = n !== this.N;
+    const archive = collapsed ? this.collapsedArchive(n) : this.me.archive;
+
+    // While a duel is still playing, its cell keeps showing the old occupant.
+    const shown = new Map();
+    if (!collapsed) for (const a of this.anims) {
+      if (a.type !== 'duel') continue;
+      const verdictAt = a.start + a.dur * (a.full ? 0.62 : 0.55);
+      if (now < verdictAt && !shown.has(a.ev.child.cell)) shown.set(a.ev.child.cell, a.ev.incumbent);
+    }
+    for (const a of this.anims) if (a.type === 'pop' && now < a.start) shown.set(a.cell, null);
+
+    const g = 3;
+    for (let i = 0; i < n * n; i++) {
+      const r = this.cellRect(i, n, cs);
+      const e = shown.has(i) ? shown.get(i) : archive.get(i);
+      ctx.fillStyle = '#1e293b';
+      roundRect(ctx, r.x + g / 2, r.y + g / 2, r.w - g, r.h - g, 5); ctx.fill();
+      if (!e) continue;
+      ctx.save();
+      roundRect(ctx, r.x + g / 2 + 2, r.y + g / 2 + 2, r.w - g - 4, r.h - g - 4, 4); ctx.clip();
+      ctx.drawImage(thumbOf(e), r.x + g / 2 + 2, r.y + g / 2 + 2, r.w - g - 4, r.h - g - 4);
+      ctx.restore();
+      ctx.strokeStyle = fitColor(e.fitness); ctx.lineWidth = 2;
+      roundRect(ctx, r.x + g / 2 + 1, r.y + g / 2 + 1, r.w - g - 2, r.h - g - 2, 5); ctx.stroke();
+      badge(ctx, r.x + g + 2, r.y + g + 2, `${Math.round(e.fitness)}%`, Math.max(9, Math.min(12, cs / 7)));
+    }
+
+    if (!collapsed && this.selected != null) {
+      const r = this.cellRect(this.selected, n, cs);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2.5;
+      roundRect(ctx, r.x, r.y, r.w, r.h, 6); ctx.stroke();
+      if (this.showAncestry) this.drawAncestry(ctx, cs);
+    }
+
+    if (!collapsed) {
+      for (const a of this.anims) {
+        const t = (now - a.start) / a.dur;
+        if (t < 0) continue;
+        if (a.type === 'pop') this.drawPop(ctx, a, t, cs);
+        else this.drawDuel(ctx, a, t, cs, W);
+      }
+    }
+  }
+
+  drawPop(ctx, a, t, cs) {
+    const r = this.cellRect(a.cell, this.N, cs);
+    ctx.strokeStyle = `rgba(34,197,94,${1 - t})`; ctx.lineWidth = 3;
+    const grow = 4 + 10 * ease(t);
+    roundRect(ctx, r.x - grow / 2, r.y - grow / 2, r.w + grow, r.h + grow, 8); ctx.stroke();
+  }
+
+  drawDuel(ctx, a, t, cs, W) {
+    const ev = a.ev, N = this.N;
+    const P = this.cellRect(ev.parent.cell, N, cs), C = this.cellRect(ev.child.cell, N, cs);
+    const ph = a.full ? { hi: 0.16, fly: 0.34, verdict: 0.62 } : { hi: 0.2, fly: 0.45, verdict: 0.55 };
+
+    // 1. parent highlight (blue glow)
+    if (t < ph.fly + 0.05) {
+      ctx.save(); ctx.shadowColor = BLUE; ctx.shadowBlur = 14; ctx.strokeStyle = BLUE; ctx.lineWidth = 3;
+      roundRect(ctx, P.x + 1, P.y + 1, P.w - 2, P.h - 2, 6); ctx.stroke(); ctx.restore();
+      if (a.full && t < ph.hi) label(ctx, 'parent picked at random', P.cx, P.y - 6, BLUE, W);
+    }
+    // 2. glowing particle flies parent -> target cell
+    if (t >= ph.hi && t < ph.fly) {
+      const u = ease((t - ph.hi) / (ph.fly - ph.hi));
+      const mx = (P.cx + C.cx) / 2 - (C.cy - P.cy) * 0.25, my = (P.cy + C.cy) / 2 + (C.cx - P.cx) * 0.25;
+      ctx.save();
+      for (let k = 6; k >= 0; k--) {
+        const v = Math.max(0, u - k * 0.035);
+        const x = (1 - v) * (1 - v) * P.cx + 2 * (1 - v) * v * mx + v * v * C.cx;
+        const y = (1 - v) * (1 - v) * P.cy + 2 * (1 - v) * v * my + v * v * C.cy;
+        ctx.fillStyle = `rgba(147,197,253,${k === 0 ? 1 : 0.5 - k * 0.06})`;
+        ctx.shadowColor = BLUE; ctx.shadowBlur = k === 0 ? 18 : 0;
+        ctx.beginPath(); ctx.arc(x, y, k === 0 ? 6 : 5 - k * 0.5, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+      if (a.full) label(ctx, 'mutated child flies to the cell its style belongs in', C.cx, C.y - 6, '#93c5fd', W);
+    }
+    if (t < ph.fly) return;
+
+    // 3. arrival: empty cell -> new niche
+    if (!ev.incumbent) {
+      const u = clamp01((t - ph.fly) / (1 - ph.fly));
+      ctx.save(); ctx.strokeStyle = `rgba(34,197,94,${1 - u * 0.7})`; ctx.lineWidth = 3; ctx.shadowColor = GREEN; ctx.shadowBlur = 16;
+      const grow = 2 + 14 * ease(u);
+      roundRect(ctx, C.x - grow / 2, C.y - grow / 2, C.w + grow, C.h + grow, 8); ctx.stroke(); ctx.restore();
+      const s = ease(Math.min(1, u * 3));
+      if (t < ph.verdict) {
+        ctx.save(); ctx.globalAlpha = s;
+        const w = (C.w - 8) * s;
+        ctx.drawImage(thumbOf(ev.child), C.cx - w / 2, C.cy - w / 2, w, w); ctx.restore();
+      }
+      label(ctx, 'New niche discovered!', C.cx, C.y - 8, GREEN, W, true);
+      return;
+    }
+
+    // 4. occupied cell
+    const win = ev.outcome === 'improved';
+    if (!a.full) {
+      const u = clamp01((t - ph.verdict) / (1 - ph.verdict));
+      if (t < ph.verdict) {
+        ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; roundRect(ctx, C.x, C.y, C.w, C.h, 6); ctx.stroke();
+        return;
+      }
+      const dx = win ? 0 : Math.sin(u * 40) * 3 * (1 - u);
+      ctx.save(); ctx.strokeStyle = win ? GREEN : RED; ctx.globalAlpha = 1 - u * 0.6; ctx.lineWidth = 3; ctx.shadowColor = win ? GREEN : RED; ctx.shadowBlur = 12;
+      roundRect(ctx, C.x + dx, C.y, C.w, C.h, 6); ctx.stroke(); ctx.restore();
+      return;
+    }
+
+    // Full "VS" duel overlay, centred on the cell and kept inside the canvas.
+    const bw = Math.min(W - 8, Math.max(240, cs * 3.4)), ts = Math.round(bw * 0.34), bh = ts + 26 + 52;
+    const bx = Math.max(4, Math.min(W - bw - 4, C.cx - bw / 2)), by = Math.max(24, Math.min(W - bh - 4, C.cy - bh / 2));
+    const u = clamp01((t - ph.fly) / 0.08);
+    ctx.save(); ctx.globalAlpha = u;
+    ctx.fillStyle = '#0f172a'; ctx.strokeStyle = '#64748b'; ctx.lineWidth = 1.5;
+    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 18;
+    roundRect(ctx, bx, by, bw, bh, 10); ctx.fill(); ctx.shadowBlur = 0; ctx.stroke();
+    const ly = by + 26, lx = bx + bw / 4 - ts / 2, rx = bx + (3 * bw) / 4 - ts / 2;
+    ctx.fillStyle = '#94a3b8'; ctx.font = '600 11px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('INCUMBENT ELITE', bx + bw / 4, by + 17); ctx.fillText('NEW CHALLENGER', bx + (3 * bw) / 4, by + 17);
+    const v = clamp01((t - ph.verdict) / (1 - ph.verdict));
+    // left: incumbent (fades and slides out if beaten)
+    ctx.save(); if (win && v > 0) { ctx.globalAlpha = u * (1 - v); ctx.translate(-30 * ease(v), 0); }
+    ctx.drawImage(thumbOf(ev.incumbent), lx, ly, ts, ts); ctx.restore();
+    // right: challenger (shakes and dissolves if it loses)
+    ctx.save();
+    const shake = !win && v > 0 ? Math.sin(v * 50) * 5 * (1 - v) : 0;
+    if (!win && v > 0) ctx.globalAlpha = u * (1 - v * 0.85);
+    ctx.drawImage(thumbOf(ev.child), rx + shake, ly, ts, ts);
+    if (v > 0) { ctx.fillStyle = win ? 'rgba(34,197,94,0.25)' : 'rgba(239,68,68,0.35)'; ctx.fillRect(rx + shake, ly, ts, ts); ctx.strokeStyle = win ? GREEN : RED; ctx.lineWidth = 3; ctx.strokeRect(rx + shake, ly, ts, ts); }
+    ctx.restore();
+    ctx.fillStyle = '#e2e8f0'; ctx.font = '700 16px system-ui';
+    ctx.fillText('VS', bx + bw / 2, ly + ts / 2 + 6);
+    ctx.font = '700 14px system-ui';
+    ctx.fillStyle = fitColor(ev.incumbent.fitness); ctx.fillText(`${ev.incumbent.fitness.toFixed(1)}%`, bx + bw / 4, ly + ts + 18);
+    ctx.fillStyle = fitColor(ev.child.fitness); ctx.fillText(`${ev.child.fitness.toFixed(1)}%`, bx + (3 * bw) / 4, ly + ts + 18);
+    if (v > 0) {
+      ctx.font = '700 13px system-ui'; ctx.fillStyle = win ? GREEN : RED;
+      ctx.fillText(win ? `+${(ev.child.fitness - ev.incumbent.fitness).toFixed(1)}% Improved! New elite takes the cell` : 'Rejected: the elite is kept', bx + bw / 2, by + bh - 9);
+    }
+    ctx.restore();
+  }
+
+  /** Curved arrows through every cell the selected elite's ancestors lived in. */
+  drawAncestry(ctx, cs) {
+    const e = this.me.archive.get(this.selected);
+    if (!e) return;
+    const links = [];
+    let cur = e;
+    while (cur.extra && cur.extra.parent && links.length < 200) { links.push([cur.extra.parent.cell, cur.cell]); cur = cur.extra.parent; }
+    ctx.save(); ctx.shadowColor = GOLD; ctx.shadowBlur = 8;
+    links.forEach(([from, to], k) => {
+      if (from === to) return;
+      const A = this.cellRect(from, this.N, cs), B = this.cellRect(to, this.N, cs);
+      const mx = (A.cx + B.cx) / 2 - (B.cy - A.cy) * 0.2, my = (A.cy + B.cy) / 2 + (B.cx - A.cx) * 0.2;
+      const alpha = Math.max(0.35, 1 - k * 0.04);
+      ctx.strokeStyle = `rgba(250,204,21,${alpha})`; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(A.cx, A.cy); ctx.quadraticCurveTo(mx, my, B.cx, B.cy); ctx.stroke();
+      const ang = Math.atan2(B.cy - my, B.cx - mx);
+      ctx.beginPath(); ctx.moveTo(B.cx, B.cy);
+      ctx.lineTo(B.cx - 10 * Math.cos(ang - 0.4), B.cy - 10 * Math.sin(ang - 0.4));
+      ctx.lineTo(B.cx - 10 * Math.cos(ang + 0.4), B.cy - 10 * Math.sin(ang + 0.4)); ctx.fill();
+    });
+    ctx.restore();
+  }
+
+  ancestry() {
+    const e = this.selected != null && this.me.archive.get(this.selected);
+    if (!e) return null;
+    let gens = 0; const cells = new Set([e.cell]); let cur = e;
+    while (cur.extra && cur.extra.parent) { cur = cur.extra.parent; gens++; cells.add(cur.cell); }
+    return { gens, cells: cells.size };
+  }
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function badge(ctx, x, y, text, size) {
+  ctx.font = `700 ${size}px system-ui`;
+  const w = ctx.measureText(text).width + 6;
+  ctx.fillStyle = 'rgba(15,23,42,0.8)'; roundRect(ctx, x, y, w, size + 4, 3); ctx.fill();
+  ctx.fillStyle = '#f1f5f9'; ctx.textAlign = 'left'; ctx.fillText(text, x + 3, y + size);
+}
+function label(ctx, text, cx, y, color, W, bold) {
+  ctx.font = `${bold ? 700 : 600} 12px system-ui`;
+  const w = ctx.measureText(text).width + 12, x = Math.max(4, Math.min(W - w - 4, cx - w / 2)), yy = Math.max(4, y - 18);
+  ctx.fillStyle = 'rgba(15,23,42,0.92)'; roundRect(ctx, x, yy, w, 20, 5); ctx.fill();
+  ctx.fillStyle = color; ctx.textAlign = 'left'; ctx.fillText(text, x + 6, yy + 14);
+}
+
+const engine = new Engine();
+window.engine = engine;
+
+// =====================================================================
+// React UI
+// =====================================================================
+function useEngine() {
+  const [, setV] = useState(0);
+  useEffect(() => { engine.listeners.add(setV); return () => engine.listeners.delete(setV); }, []);
+  return engine;
+}
+
+function Thumb({ genome, size = 72, outline = null, className = '' }) {
+  const ref = useRef();
+  useEffect(() => {
+    const c = ref.current, dpr = window.devicePixelRatio || 1;
+    c.width = size * dpr; c.height = size * dpr;
+    const ctx = c.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!genome) { ctx.fillStyle = '#1e293b'; ctx.fillRect(0, 0, size, size); return; }
+    Tri.draw(ctx, genome, size, { outline });
+  }, [genome, size, outline]);
+  return html`<canvas ref=${ref} className=${'rounded-md ' + className} style=${{ width: size + 'px', height: size + 'px' }} />`;
+}
+
+function TargetThumb({ target, size = 44 }) {
+  const ref = useRef();
+  useEffect(() => {
+    const c = ref.current, dpr = window.devicePixelRatio || 1;
+    c.width = size * dpr; c.height = size * dpr;
+    const ctx = c.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    Tri.drawTarget(ctx, target, size);
+  }, [target, size]);
+  return html`<canvas ref=${ref} className="rounded" style=${{ width: size + 'px', height: size + 'px' }} />`;
+}
+
+const Box = ({ title, children, className = '' }) => html`
+  <div className=${'bg-slate-900 border border-slate-700 rounded-xl p-4 ' + className}>
+    ${title && html`<div className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">${title}</div>`}
+    ${children}
+  </div>`;
+
+const Btn = ({ onClick, children, kind = 'plain', active = false, disabled = false }) => {
+  const styles = {
+    plain: 'bg-slate-800 hover:bg-slate-700 border-slate-600',
+    primary: 'bg-blue-600 hover:bg-blue-500 border-blue-500 text-white',
+  };
+  return html`<button onClick=${onClick} disabled=${disabled}
+    className=${`px-3 py-1.5 rounded-lg border font-medium disabled:opacity-40 ${styles[kind]} ${active ? 'ring-2 ring-blue-400' : ''}`}>${children}</button>`;
+};
+
+const Slider = ({ label, value, min, max, step, onChange, fmt = (v) => v, note }) => html`
+  <label className="block mb-3">
+    <div className="flex justify-between text-slate-300 mb-1"><span>${label}</span><span className="font-mono text-slate-100">${fmt(value)}</span></div>
+    <input type="range" min=${min} max=${max} step=${step} value=${value} onInput=${(e) => onChange(Number(e.target.value))} />
+    ${note && html`<div className="text-xs text-slate-500 mt-0.5">${note}</div>`}
+  </label>`;
+
+function ControlsPanel() {
+  const e = useEngine();
+  const me = e.me, s = me.stats();
+  const N = e.N;
+  // GA population: which cells it occupies, and the same QD-score measure
+  const gaCells = new Map();
+  const bin = (d) => Math.min(N - 1, Math.floor(d * N));
+  for (const p of e.ga.pop) { const i = bin(p.descriptors[0]) * N + bin(p.descriptors[1]); if (!gaCells.has(i) || gaCells.get(i) < p.fitness) gaCells.set(i, p.fitness); }
+  const gaQD = [...gaCells.values()].reduce((a, b) => a + b, 0);
+  const gaBest = e.ga.best();
+  const setTarget = (t) => { e.target = t; e.reset(); };
+
+  return html`<div className="flex flex-col gap-4">
+    <${Box} title="Target icon">
+      <div className="flex gap-2">
+        ${Object.entries(Tri.TARGETS).map(([k, t]) => html`
+          <button key=${k} onClick=${() => setTarget(k)}
+            className=${'flex-1 flex flex-col items-center gap-1 p-2 rounded-lg border ' + (e.target === k ? 'border-blue-400 bg-slate-800' : 'border-slate-700 hover:bg-slate-800')}>
+            <${TargetThumb} target=${k} /><span className="text-xs">${t.name}</span>
+          </button>`)}
+      </div>
+      <div className="mt-3 flex items-center gap-2">
+        <span className="text-slate-400">Grid</span>
+        ${[6, 8, 10].map((n) => html`<${Btn} key=${n} active=${e.N === n} onClick=${() => { e.N = n; e.reset(); }}>${n}×${n}<//>`)}
+      </div>
+    <//>
+
+    <${Box} title="Playback">
+      <div className="grid grid-cols-2 gap-2 mb-3">
+        <${Btn} onClick=${() => e.step1()}>Step 1 (slow-mo duel)<//>
+        <${Btn} kind="primary" onClick=${() => e.togglePlay()}>${e.playing ? 'Pause' : 'Play'}<//>
+        <${Btn} onClick=${() => e.fastForward()}>Fast-forward +500<//>
+        <${Btn} onClick=${() => e.reset()}>Reset<//>
+      </div>
+      <${Slider} label="Play speed" value=${e.speed} min=${1} max=${15} step=${1} fmt=${(v) => v + ' evals/s'}
+        onChange=${(v) => { e.speed = v; e.notify(); }} note="3 or slower shows the full VS duel on every evaluation" />
+      <${Slider} label="Mutation strength σ" value=${e.sigma} min=${0.02} max=${0.3} step=${0.01} fmt=${(v) => v.toFixed(2)}
+        onChange=${(v) => { e.sigma = v; e.notify(); }} />
+      <${Slider} label="Initial random seeds" value=${e.seeds} min=${10} max=${50} step=${1}
+        onChange=${(v) => { e.seeds = v; e.notify(); }} note="Applies on Reset" />
+    <//>
+
+    <${Box} title="Plain GA vs MAP-Elites (same number of evaluations)">
+      <div className="flex gap-3 items-start">
+        <${Thumb} genome=${gaBest.genome} size=${76} />
+        <div className="text-xs leading-5">
+          <div className="text-slate-400">Plain GA best (pop. 20)</div>
+          <div className="text-lg font-bold text-slate-100">${gaBest.fitness.toFixed(1)}%</div>
+          <div className="text-slate-400">MAP-Elites best: <b className="text-slate-100">${s.maxFitness.toFixed(1)}%</b></div>
+        </div>
+      </div>
+      <div className="text-xs text-slate-400 mt-3 mb-1">The GA's whole population right now:</div>
+      <div className="flex flex-wrap gap-1">${e.ga.pop.map((p, i) => html`<${Thumb} key=${i} genome=${p.genome} size=${30} />`)}</div>
+      <table className="w-full text-xs mt-3">
+        <thead><tr className="text-slate-400"><td></td><td className="text-right">Plain GA</td><td className="text-right">MAP-Elites</td></tr></thead>
+        <tbody>
+          <tr className="border-t border-slate-800"><td className="py-1">Grid cells covered</td><td className="text-right font-mono">${gaCells.size}/${N * N}</td><td className="text-right font-mono">${s.filled}/${N * N} (${Math.round(s.coverage * 100)}%)</td></tr>
+          <tr className="border-t border-slate-800"><td className="py-1">QD-score (sum of best % per cell)</td><td className="text-right font-mono">${Math.round(gaQD)}</td><td className="text-right font-mono">${Math.round(s.qdScore)}</td></tr>
+          <tr className="border-t border-slate-800"><td className="py-1">Evaluations</td><td className="text-right font-mono">${e.ga.evaluations}</td><td className="text-right font-mono">${me.evaluations}</td></tr>
+        </tbody>
+      </table>
+      <div className="text-xs text-slate-500 mt-2">The GA chases one score, so its 20 icons drift towards copies of one design. It often finds a slightly better single icon, but only one style of it.</div>
+    <//>
+  </div>`;
+}
+
+function GridPanel() {
+  const e = useEngine();
+  const ref = useRef(), wrap = useRef();
+  useEffect(() => {
+    engine.canvas = ref.current;
+    const ro = new ResizeObserver(() => {
+      const side = Math.min(wrap.current.clientWidth, 640);
+      ref.current.style.width = side + 'px'; ref.current.style.height = side + 'px';
+    });
+    ro.observe(wrap.current);
+    return () => ro.disconnect();
+  }, []);
+  const onClick = (ev) => {
+    const r = ref.current.getBoundingClientRect();
+    const cell = engine.cellAt(ev.clientX - r.left, ev.clientY - r.top);
+    if (cell != null && engine.me.archive.get(cell)) { engine.selected = cell; engine.notify(); }
+  };
+  const anc = e.ancestry();
+  const collapsed = e.collapse !== e.N;
+  const kept = collapsed ? e.collapsedArchive(e.collapse).size : e.me.archive.size;
+
+  return html`<div className="flex flex-col gap-3">
+    <div>
+      <a href="home.html" className="text-blue-400 text-xs hover:underline">← All demos</a>
+      <h1 className="text-xl font-bold text-white">3-Triangle Icon Maker: MAP-Elites</h1>
+      <p className="text-slate-400 mt-1">Every square keeps the best 3-triangle drawing of the target <i>for one style</i>.
+        Score = how well the silhouette matches the target (colour doesn't count). Columns = how bright the colours are; rows = how much area the triangles cover.
+        A new drawing only competes with the one already in its own square.</p>
+    </div>
+    <div className="flex gap-2">
+      <div className="flex items-center" style=${{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}>
+        <span className="text-xs text-slate-400 whitespace-nowrap">Small minimalist ⟵ triangle area ⟶ Large overlapping</span>
+      </div>
+      <div ref=${wrap} className="flex-1 flex flex-col items-center">
+        <canvas ref=${ref} onClick=${onClick} className="cursor-pointer rounded-lg" />
+        <div className="text-xs text-slate-400 mt-1">Dark colours ⟵ average brightness ⟶ Bright colours</div>
+      </div>
+    </div>
+    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+      <span><span className="inline-block w-3 h-3 rounded-sm align-middle mr-1" style=${{ background: BLUE }}></span>parent</span>
+      <span><span className="inline-block w-3 h-3 rounded-sm align-middle mr-1" style=${{ background: GREEN }}></span>new niche / improved</span>
+      <span><span className="inline-block w-3 h-3 rounded-sm align-middle mr-1" style=${{ background: RED }}></span>rejected</span>
+      <span><span className="inline-block w-3 h-3 rounded-sm align-middle mr-1" style=${{ background: GOLD }}></span>ancestry trail</span>
+      <span>Border colour = score (red → green)</span>
+    </div>
+    <${Box} title="X-ray views">
+      <label className="flex items-center gap-2 mb-3">
+        <input type="checkbox" checked=${e.showAncestry} onChange=${(ev) => { e.showAncestry = ev.target.checked; e.notify(); }} />
+        <span>Show ancestry trail of the selected cell</span>
+        ${anc && e.showAncestry && html`<span className="text-xs text-amber-300 ml-auto">${anc.gens} ancestors, passing through ${anc.cells} cells</span>`}
+      </label>
+      <${Slider} label="Grid collapse (view only)" value=${e.collapse} min=${1} max=${e.N} step=${1}
+        fmt=${(v) => `${v}×${v}`} onChange=${(v) => { e.collapse = v; e.notify(); }} />
+      <div className=${'text-xs ' + (collapsed ? 'text-amber-300' : 'text-slate-500')}>
+        ${collapsed
+          ? (e.collapse === 1
+            ? html`At 1×1 there is a single cell, so only the single best drawing survives: no diversity at all. That is what an optimiser without a behaviour grid gives you. (Evolution keeps running on the full ${e.N}×${e.N} grid.)`
+            : html`Merging cells: ${kept} drawings survive instead of ${e.me.archive.size}. Fewer cells = less room for different styles.`)
+          : 'Drag left to merge cells and watch the variety disappear.'}
+      </div>
+    <//>
+  </div>`;
+}
+
+const STATUS = {
+  new: ['FILLED EMPTY CELL', 'bg-green-600'],
+  improved: ['REPLACED INCUMBENT', 'bg-green-600'],
+  rejected: ['DISCARDED', 'bg-red-600'],
+};
+
+function InspectorPanel() {
+  const e = useEngine();
+  const L = e.latest, N = e.N;
+  const coords = (c) => { const col = Math.floor(c.cell / N), row = c.cell % N; return `cell (${col + 1}, ${row + 1}) · bright ${c.descriptors[0].toFixed(2)} · area ${c.descriptors[1].toFixed(2)}`; };
+  const sel = e.selected != null ? e.me.archive.get(e.selected) : null;
+
+  return html`<div className="flex flex-col gap-4">
+    <${Box} title="Latest evaluation duel">
+      ${!L ? html`<div className="text-slate-500">Press <b>Step 1</b> to watch one evaluation in slow motion.</div>` : html`
+        <div className="flex items-center justify-between mb-3">
+          <span className=${'px-2 py-0.5 rounded text-xs font-bold text-white ' + STATUS[L.outcome][1]}>${STATUS[L.outcome][0]}</span>
+          <span className="text-xs text-slate-500">evaluation #${L.n}</span>
+        </div>
+        <div className="grid grid-cols-3 gap-2 text-center text-xs">
+          <div><div className="text-slate-400 mb-1">Parent</div><${Thumb} genome=${L.parent.genome} size=${84} className="mx-auto ring-2 ring-blue-500" /><div className="font-mono mt-1">${L.parent.fitness.toFixed(1)}%</div></div>
+          <div><div className="text-slate-400 mb-1">Mutated child</div><${Thumb} genome=${L.child.genome} size=${84} className=${'mx-auto ring-2 ' + (L.outcome === 'rejected' ? 'ring-red-500' : 'ring-green-500')} /><div className="font-mono mt-1">${L.child.fitness.toFixed(1)}%</div></div>
+          <div><div className="text-slate-400 mb-1">Cell's occupant</div><${Thumb} genome=${L.incumbent ? L.incumbent.genome : null} size=${84} className="mx-auto" /><div className="font-mono mt-1">${L.incumbent ? L.incumbent.fitness.toFixed(1) + '%' : 'empty'}</div></div>
+        </div>
+        <div className="text-xs text-slate-400 mt-3 space-y-0.5">
+          <div>Parent: ${coords(L.parent)}</div>
+          <div>Child: ${coords(L.child)}</div>
+          <div className="text-slate-300 pt-1">${
+            L.outcome === 'new' ? 'The child\'s style landed in an empty cell, so it became that cell\'s first elite.'
+            : L.outcome === 'improved' ? `${L.child.fitness.toFixed(1)}% beats ${L.incumbent.fitness.toFixed(1)}%, so the child replaced the elite.`
+            : `${L.child.fitness.toFixed(1)}% does not beat ${L.incumbent.fitness.toFixed(1)}%, so the elite stays and the child is thrown away.`}</div>
+        </div>`}
+    <//>
+
+    <${Box} title="Selected cell inspector">
+      ${!sel ? html`<div className="text-slate-500">Click any filled square on the grid.</div>` : html`
+        <div className="flex gap-3 items-start">
+          <${Thumb} genome=${sel.genome} size=${200} outline=${e.target} />
+        </div>
+        <div className="text-xs text-slate-400 mt-1">Dotted white = target outline</div>
+        <div className="grid grid-cols-3 gap-2 my-3 text-center">
+          <div className="bg-slate-800 rounded p-1"><div className="text-xs text-slate-400">Score</div><div className="font-bold">${sel.fitness.toFixed(1)}%</div></div>
+          <div className="bg-slate-800 rounded p-1"><div className="text-xs text-slate-400">Brightness</div><div className="font-bold">${sel.descriptors[0].toFixed(2)}</div></div>
+          <div className="bg-slate-800 rounded p-1"><div className="text-xs text-slate-400">Area</div><div className="font-bold">${sel.descriptors[1].toFixed(2)}</div></div>
+        </div>
+        <table className="w-full text-xs font-mono">
+          <thead><tr className="text-slate-500"><td>#</td><td>x1 y1</td><td>x2 y2</td><td>x3 y3</td><td>r g b</td></tr></thead>
+          <tbody>${[0, 1, 2].map((t) => {
+            const v = sel.genome.slice(t * 9, t * 9 + 9).map((x) => x.toFixed(2));
+            const col = `rgb(${sel.genome.slice(t * 9 + 6, t * 9 + 9).map((x) => Math.round(x * 255)).join(',')})`;
+            return html`<tr key=${t} className="border-t border-slate-800"><td className="py-1"><span className="inline-block w-3 h-3 rounded-sm" style=${{ background: col }}></span></td>
+              <td>${v[0]} ${v[1]}</td><td>${v[2]} ${v[3]}</td><td>${v[4]} ${v[5]}</td><td>${v[6]} ${v[7]} ${v[8]}</td></tr>`;
+          })}</tbody>
+        </table>
+        <div className="mt-3 flex items-center gap-2">
+          <${Btn} kind="primary" onClick=${() => e.mutateSelected(10)}>Mutate this cell 10×<//>
+          ${e.queue.length > 0 && html`<span className="text-xs text-slate-400">${e.queue.length} queued</span>`}
+        </div>
+        <div className="text-xs text-slate-500 mt-1">Uses this elite as the parent 10 times, so you can steer evolution from a design you like.</div>`}
+    <//>
+  </div>`;
+}
+
+function App() {
+  return html`<div className="grid gap-5 p-5" style=${{ gridTemplateColumns: 'minmax(270px, 320px) minmax(420px, 1fr) minmax(300px, 370px)' }}>
+    <${ControlsPanel} />
+    <${GridPanel} />
+    <${InspectorPanel} />
+  </div>`;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} />`);
+</script>
+</body>
+</html>

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAP-Elites: drone design</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: #f6f5f2; color: #1d1d1f; }
+  header { padding: 18px 28px 4px; }
+  h1 { font-size: 21px; margin: 0; }
+  header p { margin: 4px 0 0; color: #6b6b70; max-width: 940px; }
+  .design { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
+  .design canvas { width: 240px; height: 240px; border-radius: 8px; background: #eef3fb; }
+  .bar { display: flex; height: 14px; border-radius: 4px; overflow: hidden; margin: 4px 0 2px; }
+  .bar span { display: block; }
+</style>
+</head>
+<body>
+<header>
+  <a href="home.html" style="display:inline-block;font-size:13px;color:#2f5bea;text-decoration:none;margin-bottom:4px">&larr; All demos</a>
+  <h1>MAP-Elites: drone design</h1>
+  <p>Each drone is 5 choices: number of arms, arm length, propeller size, motor strength and battery size. A physics model works out its
+     weight, how much spare thrust it has, and how long it can hover carrying a 200 g camera. The map sorts designs by <b>total weight</b>
+     (left to right) and <b>agility = thrust-to-weight ratio</b> (bottom to top), and keeps the <b>longest-flying</b> design of each kind.
+     Designs whose propellers overlap, or that can barely lift themselves, are thrown out.</p>
+</header>
+<div id="app"></div>
+
+<script src="mapelites.js"></script>
+<script src="drone.js"></script>
+<script src="explorer.js"></script>
+<script>
+const [MLO, MHI] = Drone.MASS_RANGE, [TLO, THI] = Drone.TW_RANGE;
+
+/** Top-down drawing: arms, motors, propeller discs, battery block sized by capacity. */
+function drawDrone(ctx, w, h, d, frac, detailed) {
+  if (frac != null) { ctx.fillStyle = `hsl(${205 - 10 * frac}, 70%, ${95 - 30 * frac}%)`; ctx.fillRect(0, 0, w, h); }
+  const cx = w / 2, cy = h / 2 + (detailed ? 0 : 4);
+  const reach = 0.5 + 0.45 / 2;                       // biggest possible arm + prop radius, in metres
+  const s = (Math.min(w, h) / 2 - 3) / reach;
+  for (let i = 0; i < d.arms; i++) {
+    const a = (i / d.arms) * Math.PI * 2 - Math.PI / 2 + Math.PI / d.arms;
+    const mx = cx + Math.cos(a) * d.armLength * s, my = cy + Math.sin(a) * d.armLength * s;
+    ctx.strokeStyle = '#333'; ctx.lineWidth = detailed ? 4 : 2;
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(mx, my); ctx.stroke();
+    ctx.fillStyle = 'rgba(47, 91, 234, .16)'; ctx.strokeStyle = 'rgba(47, 91, 234, .7)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(mx, my, (d.prop / 2) * s, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    const mr = (1.5 + d.motor / 25 * (detailed ? 7 : 3));
+    ctx.fillStyle = '#d03b3b'; ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
+  }
+  const bw = (0.06 + d.battery / 10000 * 0.16) * s;   // battery block grows with capacity
+  ctx.fillStyle = '#e0a100'; ctx.strokeStyle = '#8a6200'; ctx.lineWidth = 1;
+  ctx.fillRect(cx - bw / 2, cy - bw * 0.35, bw, bw * 0.7); ctx.strokeRect(cx - bw / 2, cy - bw * 0.35, bw, bw * 0.7);
+}
+
+const f1 = (v) => v.toFixed(1), f2 = (v) => v.toFixed(2);
+
+window.app = Explorer.create({
+  mount: document.getElementById('app'),
+  problem: { gridSize: Drone.GRID, randomSolution: Drone.randomDrone, mutate: Drone.mutateDrone, evaluate: Drone.evaluateDrone },
+  xLabel: `light (${MLO} kg) &larr; &nbsp; total weight &nbsp; &rarr; heavy (${MHI} kg)`,
+  yLabel: `sluggish (thrust ${TLO}&times; weight) &larr; &nbsp; agility &nbsp; &rarr; agile (${THI}&times;)`,
+  colNames: Array.from({ length: 10 }, (_, i) => (MLO + (i + 0.5) * (MHI - MLO) / 10).toFixed(1)),
+  scoreLabel: 'minutes of hover time', scoreShort: 'flight time',
+  invalidLabel: 'Impossible, thrown out',
+  formatScore: (f, long) => long ? f.toFixed(0) + ' min' : f.toFixed(0),
+  gridNote: 'Empty squares are designs the parts can\'t produce. Nothing weighs under about 0.5 kg (body and camera alone are 0.35 kg), and the only way to get very heavy is big motors, which also makes a drone agile, so heavy-and-sluggish can\'t exist. Blue discs = propellers, red = motors (bigger = stronger), yellow = battery (bigger = more capacity).',
+  defaultSpeed: 4,
+  drawThumb: (ctx, w, h, e, frac) => drawDrone(ctx, w, h, e.genome, frac, false),
+  detailTitle: (e) => `${e.genome.arms}-arm drone, ${f2(e.details.mass)} kg, flies ${e.fitness.toFixed(1)} min`,
+  renderDetail(el, e) {
+    const d = e.genome, a = Drone.analyse(d), P = Drone.PHYS;
+    const parts = [['Frame', a.frameMass, '#555'], ['Motors', d.arms * a.motorMass, '#d03b3b'], ['Battery', a.batteryMass, '#e0a100'], ['Camera', P.payload, '#2f5bea']];
+    el.innerHTML = `<div class="design"><canvas width="480" height="480"></canvas><div>
+      <div class="hint">Where the ${f2(a.mass)} kg goes:</div>
+      <div class="bar">${parts.map(([n, m, c]) => `<span title="${n}" style="width:${m / a.mass * 100}%;background:${c}"></span>`).join('')}</div>
+      <div class="hint" style="font-size:11.5px">${parts.map(([n, m]) => `${n} ${f2(m)} kg`).join(' · ')}</div>
+      <table>
+        <tr><td>Arms / arm length</td><td>${d.arms} &times; ${Math.round(d.armLength * 100)} cm</td></tr>
+        <tr><td>Propeller diameter</td><td>${Math.round(d.prop * 100)} cm (${(d.prop / 0.0254).toFixed(1)}")</td></tr>
+        <tr><td>Max thrust per motor</td><td>${f1(d.motor)} N</td></tr>
+        <tr><td>Battery</td><td>${Math.round(d.battery).toLocaleString()} mAh</td></tr>
+        <tr><td>Thrust-to-weight (agility)</td><td>${f2(a.tw)}&times;</td></tr>
+        <tr><td>Power to hover</td><td>${Math.round(a.power)} W</td></tr>
+        <tr><td><b>Hover flight time</b></td><td><b>${f1(a.minutes)} min</b></td></tr>
+        <tr><td>Found after</td><td>${e.born.toLocaleString()} designs</td></tr>
+      </table></div></div>`;
+    drawDrone(el.querySelector('canvas').getContext('2d'), 480, 480, d, null, true);
+  },
+});
+</script>
+</body>
+</html>

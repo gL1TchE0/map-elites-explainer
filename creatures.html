@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAP-Elites: walking creatures</title>
+<style>
+  :root { --bg: #f6f5f2; --panel: #fff; --ink: #1d1d1f; --muted: #6b6b70; --line: #e2e0db; --accent: #2f5bea; --good: #18a058; --warn: #e0a100; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { padding: 18px 28px 4px; }
+  h1 { font-size: 21px; margin: 0; }
+  header p { margin: 4px 0 0; color: var(--muted); max-width: 900px; }
+  main { display: grid; grid-template-columns: minmax(420px, 620px) minmax(360px, 1fr); gap: 20px; padding: 14px 28px 28px; align-items: start; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  label { color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  .mapwrap { display: grid; grid-template-columns: 22px 1fr; grid-template-rows: 1fr 22px; gap: 4px; }
+  .ylab { writing-mode: vertical-rl; transform: rotate(180deg); text-align: center; color: var(--muted); font-size: 12px; }
+  .xlab { grid-column: 2; text-align: center; color: var(--muted); font-size: 12px; }
+  #grid { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+  .cell { aspect-ratio: 1; border-radius: 4px; background: #ebe9e3; cursor: pointer; outline: 2px solid transparent; transition: outline-color .5s; position: relative; }
+  .cell canvas { width: 100%; height: 100%; display: block; }
+  .cell .d { position: absolute; left: 2px; top: 1px; padding: 0 3px; border-radius: 3px; background: rgba(255,255,255,.8); font-size: 10px; font-weight: 600; color: #1d1d1f; font-variant-numeric: tabular-nums; }
+  .cell.flash-new { outline-color: var(--good); transition: none; }
+  .cell.flash-improved { outline-color: var(--warn); transition: none; }
+  .cell.selected { box-shadow: 0 0 0 3px var(--ink); z-index: 1; }
+  .rowlabels { display: grid; grid-template-rows: repeat(6, 1fr); }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .stat b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+  .stat small { color: var(--muted); }
+  #viewer { width: 100%; height: 260px; display: block; border-radius: 8px; background: #eef3fb; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; margin-top: 10px; }
+  td { padding: 3px 0; border-bottom: 1px solid var(--line); }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .hint { color: var(--muted); font-size: 12.5px; }
+  @media (max-width: 960px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <a href="home.html" style="display:inline-block;font-size:13px;color:#2f5bea;text-decoration:none;margin-bottom:4px">&larr; All demos</a>
+  <h1>MAP-Elites: walking creatures</h1>
+  <p>Same algorithm as the palettes, different problem. Each creature is a few joints tied together by muscles that stretch and shrink in a rhythm.
+     It is dropped on the ground for 8 seconds; its <b>score is how many metres it moves to the right</b>.
+     The map sorts creatures by <b>how tall their body is</b> (left to right) and <b>how many feet stay on the ground</b> (bottom to top),
+     and keeps the best walker of each body type.</p>
+</header>
+<main>
+  <section class="panel">
+    <div class="controls">
+      <button id="run" class="primary">Run</button>
+      <button id="step">Step</button>
+      <button id="reset">Reset</button>
+      <label>Speed <input id="speed" type="range" min="1" max="6" value="1"></label>
+      <label>Seed <input id="seed" type="number" value="3" style="width:64px;font:inherit;padding:3px"></label>
+    </div>
+    <div class="mapwrap">
+      <div class="ylab">fewer feet on the ground &larr; &nbsp; &rarr; more feet</div>
+      <div id="grid"></div>
+      <div class="xlab">flat body &larr; &nbsp; height &nbsp; &rarr; tall body</div>
+    </div>
+    <div class="legend">
+      <span>Number in each square = metres walked</span>
+      <span><i style="background:var(--good)"></i>new body type found</span>
+      <span><i style="background:var(--warn)"></i>better walker replaced the old one</span>
+    </div>
+    <p class="hint">Squares that stay empty are body types that can't exist, such as a very tall creature standing on 6 feet with at most 6 joints.</p>
+  </section>
+
+  <section>
+    <div class="panel" style="margin-bottom:16px">
+      <div class="stats">
+        <div class="stat"><small>Creatures tested</small><b id="s-evals">0</b></div>
+        <div class="stat"><small>Body types found</small><b id="s-cov">0</b></div>
+        <div class="stat"><small>Best distance</small><b id="s-best">–</b></div>
+        <div class="stat"><small>Average distance</small><b id="s-mean">–</b></div>
+      </div>
+      <h2 id="v-title">Watch a creature</h2>
+      <canvas id="viewer"></canvas>
+      <div class="controls" style="margin:10px 0 0">
+        <button id="showbest">Show the overall best</button>
+        <label><input type="checkbox" id="follow" checked> Keep showing the best while running</label>
+      </div>
+      <p class="hint" id="v-empty">Press Run, then click any square to watch that creature walk.</p>
+      <table id="v-table" hidden>
+        <tr><td>Body type (height column, feet row)</td><td id="v-cell"></td></tr>
+        <tr><td>Joints / muscles</td><td id="v-parts"></td></tr>
+        <tr><td>Average body height</td><td id="v-height"></td></tr>
+        <tr><td>Feet on the ground (&gt;30% of the time)</td><td id="v-feet"></td></tr>
+        <tr><td>Muscle rhythm</td><td id="v-freq"></td></tr>
+        <tr><td><b>Score: distance walked in 7 s</b></td><td><b id="v-dist"></b></td></tr>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script src="mapelites.js"></script>
+<script src="creatures.js"></script>
+<script>
+const [COLS, ROWS] = Creatures.GRID;
+const $ = (id) => document.getElementById(id);
+let me, running = false, selected = null, replay = null;
+const cells = [];
+
+for (let row = ROWS - 1; row >= 0; row--) {
+  for (let col = 0; col < COLS; col++) {
+    const index = col * ROWS + row;  // = MapElites.cellIndex([height, feet])
+    const el = document.createElement('div');
+    el.className = 'cell';
+    el.innerHTML = '<canvas width="80" height="80"></canvas><span class="d"></span>';
+    el.onclick = () => { $('follow').checked = false; select(index); };
+    $('grid').appendChild(el);
+    cells[index] = el;
+  }
+}
+
+// ------------------------------------------------------------ drawing
+function heat(t) { // 0..1 -> pale yellow .. deep orange background
+  const l = 94 - 34 * t;
+  return `hsl(${40 - 15 * t}, 90%, ${l}%)`;
+}
+
+function drawCreatureThumb(canvas, genome, fitness, maxFit) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = heat(maxFit > 0 ? fitness / maxFit : 0);
+  ctx.fillRect(0, 0, W, H);
+  const js = genome.joints;
+  const minY = Math.min(...js.map((j) => j.y));
+  const sx = (x) => W / 2 + x * 45, sy = (y) => H - 10 - (y - minY) * 45;
+  ctx.strokeStyle = '#555'; ctx.lineWidth = 1;
+  for (let i = 0; i < js.length; i++) for (let j = i + 1; j < js.length; j++) {
+    ctx.beginPath(); ctx.moveTo(sx(js[i].x), sy(js[i].y)); ctx.lineTo(sx(js[j].x), sy(js[j].y)); ctx.stroke();
+  }
+  ctx.fillStyle = '#1d1d1f';
+  for (const j of js) { ctx.beginPath(); ctx.arc(sx(j.x), sy(j.y), 3, 0, Math.PI * 2); ctx.fill(); }
+  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.beginPath(); ctx.moveTo(0, H - 9); ctx.lineTo(W, H - 9); ctx.stroke();
+}
+
+function renderGrid() {
+  const flashes = new Map(me.lastEvents.map((e) => [e.cell, e.outcome]));
+  const maxFit = me.stats().maxFitness;
+  const rescale = Math.abs(maxFit - (renderGrid.lastMax || 0)) > 0.5;
+  renderGrid.lastMax = rescale ? maxFit : renderGrid.lastMax;
+  cells.forEach((el, i) => {
+    const e = me.archive.get(i);
+    el.classList.toggle('selected', i === selected);
+    if (flashes.has(i)) {
+      el.classList.remove('flash-new', 'flash-improved'); void el.offsetWidth;
+      el.classList.add('flash-' + flashes.get(i));
+      setTimeout(() => el.classList.remove('flash-new', 'flash-improved'), 80);
+    }
+    const cv = el.firstChild;
+    if (!e) { if (el._born !== -1) { cv.getContext('2d').clearRect(0, 0, 80, 80); el.lastChild.textContent = ''; el._born = -1; } return; }
+    if (el._born !== e.born || rescale) {
+      el._born = e.born;
+      drawCreatureThumb(cv, e.genome, e.fitness, renderGrid.lastMax);
+      el.lastChild.textContent = e.fitness.toFixed(1);
+    }
+  });
+  const s = me.stats();
+  $('s-evals').textContent = me.evaluations.toLocaleString();
+  $('s-cov').textContent = `${s.filled} / ${me.numCells}`;
+  $('s-best').textContent = s.filled ? s.maxFitness.toFixed(1) + ' m' : '–';
+  $('s-mean').textContent = s.filled ? s.meanFitness.toFixed(1) + ' m' : '–';
+}
+
+// ------------------------------------------------------------ viewer
+function select(index) {
+  const e = me.archive.get(index);
+  if (!e) return;
+  selected = index;
+  const sim = Creatures.simulate(e.genome, true);
+  replay = { frames: sim.frames, springs: sim.springs, t0: performance.now(), elite: e };
+  const [hc, fr] = me.cellCoords(index);
+  $('v-title').textContent = `Best walker of its body type: ${e.details.feet === 1 ? '1 foot' : e.details.feet + ' feet'}, height column ${hc + 1}`;
+  $('v-empty').hidden = true; $('v-table').hidden = false;
+  $('v-cell').textContent = `(${hc + 1}, ${fr + 1})`;
+  $('v-parts').textContent = `${e.genome.joints.length} / ${sim.springs.length}`;
+  $('v-height').textContent = e.details.height.toFixed(2) + ' m';
+  $('v-feet').textContent = e.details.feet;
+  $('v-freq').textContent = e.genome.freq.toFixed(2) + ' swings/s';
+  $('v-dist').textContent = e.fitness.toFixed(2) + ' m';
+  renderGrid();
+}
+
+function drawViewer(now) {
+  const cv = $('viewer'), dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const groundY = H - 40, scale = 70;
+  if (!replay) { requestAnimationFrame(drawViewer); return; }
+
+  const total = replay.frames.length, dtMs = Creatures.SIM.dt * 1000;
+  now = performance.now();
+  const k = Math.max(0, Math.min(Math.floor((now - replay.t0) / dtMs), total - 1 + 30)); // hold the last frame ~1 s
+  if (k >= total - 1 + 30) replay.t0 = now;                                  // then loop
+  const f = replay.frames[Math.min(k, total - 1)];
+  const cx = f.reduce((s, p) => s + p[0], 0) / f.length;
+  const camX = cx * scale - W / 2;
+  const X = (x) => x * scale - camX, Y = (y) => groundY - y * scale;
+
+  // ground + metre marks
+  ctx.fillStyle = '#d9d4c7'; ctx.fillRect(0, groundY, W, H - groundY);
+  ctx.strokeStyle = '#8a8578'; ctx.fillStyle = '#6b6b70'; ctx.font = '11px system-ui'; ctx.lineWidth = 1;
+  for (let m = Math.floor(camX / scale) - 1; m * scale - camX < W + scale; m++) {
+    const x = m * scale - camX;
+    ctx.beginPath(); ctx.moveTo(x, groundY); ctx.lineTo(x, groundY + 8); ctx.stroke();
+    ctx.fillText(m + ' m', x + 3, groundY + 20);
+  }
+  // start line
+  const sx = X(replay.frames[0].reduce((s, p) => s + p[0], 0) / f.length);
+  ctx.strokeStyle = '#2f5bea'; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(sx, 10); ctx.lineTo(sx, groundY); ctx.stroke(); ctx.setLineDash([]);
+
+  // muscles: thicker = bigger swing
+  for (const s of replay.springs) {
+    ctx.strokeStyle = `rgba(208, 59, 59, ${0.35 + s.amp * 1.8})`;
+    ctx.lineWidth = 1.5 + s.amp * 12;
+    ctx.beginPath(); ctx.moveTo(X(f[s.i][0]), Y(f[s.i][1])); ctx.lineTo(X(f[s.j][0]), Y(f[s.j][1])); ctx.stroke();
+  }
+  for (const p of f) {
+    ctx.fillStyle = p[1] < 0.01 ? '#18a058' : '#1d1d1f';
+    ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 6, 0, Math.PI * 2); ctx.fill();
+  }
+  const t = Math.min(k, total - 1) * Creatures.SIM.dt;
+  ctx.fillStyle = '#1d1d1f'; ctx.font = '600 13px system-ui';
+  ctx.fillText(`t = ${t.toFixed(1)} s`, 12, 20);
+  ctx.font = '12px system-ui'; ctx.fillStyle = '#6b6b70';
+  ctx.fillText('green joint = touching the ground · thicker muscle = bigger swing', 12, 38);
+  requestAnimationFrame(drawViewer);
+}
+
+// ------------------------------------------------------------ evolution
+function reset() {
+  running = false; $('run').textContent = 'Run';
+  me = new MapElites({
+    gridSize: Creatures.GRID,
+    randomSolution: Creatures.randomCreature,
+    mutate: Creatures.mutateCreature,
+    evaluate: Creatures.evaluateCreature,
+    initialSamples: 200, batchSize: 50,
+    seed: Number($('seed').value) || 1,
+  });
+  selected = null; replay = null; renderGrid.lastMax = 0;
+  $('v-empty').hidden = false; $('v-table').hidden = true; $('v-title').textContent = 'Watch a creature';
+  renderGrid();
+}
+
+function followBest() {
+  if (!$('follow').checked) return;
+  const b = me.best();
+  if (b && (b.cell !== selected || !replay || replay.elite !== b)) select(b.cell);
+}
+
+function loop() {
+  if (!running) return;
+  const events = [];
+  for (let i = 0; i < Number($('speed').value); i++) { me.step(); events.push(...me.lastEvents); }
+  me.lastEvents = events;
+  renderGrid();
+  if (me.iterations % 5 === 0) followBest();
+  setTimeout(loop, 0);
+}
+
+$('run').onclick = () => { running = !running; $('run').textContent = running ? 'Pause' : 'Run'; if (running) loop(); };
+$('step').onclick = () => { me.step(); renderGrid(); followBest(); };
+$('reset').onclick = reset;
+$('showbest').onclick = () => { $('follow').checked = true; followBest(); };
+reset();
+requestAnimationFrame(drawViewer);
+</script>
+</body>
+</html>

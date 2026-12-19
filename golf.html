@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MAP-Elites: mini golf courses</title>
+<style>
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: #f6f5f2; color: #1d1d1f; }
+  header { padding: 18px 28px 4px; }
+  h1 { font-size: 21px; margin: 0; }
+  header p { margin: 4px 0 0; color: #6b6b70; max-width: 920px; }
+  .key { display: flex; gap: 14px; font-size: 12.5px; color: #6b6b70; margin-top: 8px; flex-wrap: wrap; }
+  .key i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 4px; vertical-align: -2px; }
+  .course { display: grid; grid-template-columns: 220px 1fr; gap: 16px; align-items: start; }
+  .course canvas { width: 220px; height: auto; border-radius: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <a href="home.html" style="display:inline-block;font-size:13px;color:#2f5bea;text-decoration:none;margin-bottom:4px">&larr; All demos</a>
+  <h1>MAP-Elites: mini golf courses</h1>
+  <p>Each square holds the best course found for one combination of <b>how cluttered it is</b> (left to right) and
+     <b>par: the fewest shots a perfect player needs</b> (bottom to top). A course is scored on being fair (no traps you can't get out of),
+     well-shaped (obstacles in clumps, not scattered noise), engaging (the best route plays around the obstacles) and giving choices
+     (several good first shots). Unplayable courses are thrown out.</p>
+  <div class="key">
+    <span><i style="background:#7cc36b"></i>grass</span><span><i style="background:#5b4636"></i>wall</span>
+    <span><i style="background:#ecd28c"></i>sand (ball stops; max 2-tile shot out)</span><span><i style="background:#4aa3df"></i>water (shot lost)</span>
+    <span><i style="background:#fff;border:1px solid #999"></i>tee</span><span><i style="background:#111;border-radius:50%"></i>hole</span>
+  </div>
+</header>
+<div id="app"></div>
+
+<script src="mapelites.js"></script>
+<script src="golf.js"></script>
+<script src="explorer.js"></script>
+<script>
+const COLORS = ['#7cc36b', '#5b4636', '#ecd28c', '#4aa3df'];
+
+function drawCourse(ctx, w, h, g, route) {
+  const s = Math.min(w / Golf.W, h / Golf.H);
+  for (let y = 0; y < Golf.H; y++) for (let x = 0; x < Golf.W; x++) {
+    ctx.fillStyle = COLORS[g.tiles[Golf.idx(x, y)]];
+    ctx.fillRect(x * s, y * s, Math.ceil(s), Math.ceil(s));
+  }
+  const c = (p) => [(p[0] + 0.5) * s, (p[1] + 0.5) * s];
+  const ci = (i) => c([i % Golf.W, Math.floor(i / Golf.W)]);
+  if (route) {
+    ctx.lineWidth = Math.max(1.5, s / 9); ctx.strokeStyle = '#d03b3b'; ctx.fillStyle = '#d03b3b';
+    ctx.font = `600 ${Math.max(9, s * 0.42)}px system-ui`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    route.forEach((shot, k) => {
+      const [x1, y1] = ci(shot.from), [x2, y2] = ci(shot.to);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+      const a = Math.atan2(y2 - y1, x2 - x1), L = s * 0.35;
+      ctx.beginPath(); ctx.moveTo(x2, y2); ctx.lineTo(x2 - L * Math.cos(a - 0.45), y2 - L * Math.sin(a - 0.45)); ctx.lineTo(x2 - L * Math.cos(a + 0.45), y2 - L * Math.sin(a + 0.45)); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc((x1 + x2) / 2, (y1 + y2) / 2, s * 0.3, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#d03b3b'; ctx.fillText(k + 1, (x1 + x2) / 2, (y1 + y2) / 2 + 0.5);
+    });
+  }
+  const [tx, ty] = c(g.tee), [hx, hy] = c(g.hole);
+  ctx.fillStyle = '#fff'; ctx.strokeStyle = '#555'; ctx.lineWidth = 1;
+  ctx.fillRect(tx - s * 0.3, ty - s * 0.3, s * 0.6, s * 0.6); ctx.strokeRect(tx - s * 0.3, ty - s * 0.3, s * 0.6, s * 0.6);
+  ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(hx, hy, s * 0.3, 0, Math.PI * 2); ctx.fill();
+}
+
+const pct = (v) => Math.round(v * 100) + '%';
+
+window.app = Explorer.create({
+  mount: document.getElementById('app'),
+  problem: { gridSize: Golf.GRID, randomSolution: Golf.randomCourse, mutate: Golf.mutateCourse, evaluate: Golf.evaluateCourse },
+  xLabel: 'open course &larr; &nbsp; obstacles &nbsp; &rarr; cluttered course',
+  yLabel: 'easy (par 2) &larr; &nbsp; par &nbsp; &rarr; long (par 9)',
+  colNames: Array.from({ length: 10 }, (_, i) => `${i * 6}%`),
+  scoreLabel: 'course score (0 to 1)', scoreShort: 'score',
+  invalidLabel: 'Unplayable, thrown out',
+  formatScore: (f) => f.toFixed(2),
+  gridNote: 'The top-left stays empty: an almost empty course can never need 8 or 9 shots. Click a square to see the course and its best route.',
+  cellAspect: '9 / 14', thumbW: 54, thumbH: 84, defaultSpeed: 2,
+  drawThumb: (ctx, w, h, e) => drawCourse(ctx, w, h, e.genome),
+  detailTitle: (e) => `Par ${e.details.par} course, ${pct(e.details.density)} obstacles`,
+  renderDetail(el, e) {
+    const a = Golf.analyse(e.genome), d = e.details, W = Golf.WEIGHTS;
+    el.innerHTML = `<div class="course"><canvas width="360" height="560"></canvas><div>
+      <p class="hint" style="margin:0 0 6px">Red arrows: one perfect route, numbered by shot.</p>
+      <table>
+        <tr><td>Par (fewest shots)</td><td>${d.par}</td></tr>
+        <tr><td>Obstacle tiles</td><td>${pct(d.density)}</td></tr>
+        <tr><td>Fairness &times; ${W.fairness}<br><small class="hint">spots you can reach that can still finish</small></td><td>${d.fairness.toFixed(2)}</td></tr>
+        <tr><td>Shape &times; ${W.shape}<br><small class="hint">obstacles sitting in same-type clumps</small></td><td>${d.shape.toFixed(2)}</td></tr>
+        <tr><td>Engagement &times; ${W.engagement}<br><small class="hint">best-route shots landing next to obstacles</small></td><td>${d.engagement.toFixed(2)}</td></tr>
+        <tr><td>Choice &times; ${W.choice}<br><small class="hint">${d.firstChoices} first shots still make par (6 = full marks)</small></td><td>${d.choice.toFixed(2)}</td></tr>
+        <tr><td><b>Course score</b></td><td><b>${e.fitness.toFixed(3)}</b></td></tr>
+        <tr><td>Found after</td><td>${e.born.toLocaleString()} designs</td></tr>
+      </table></div></div>`;
+    drawCourse(el.querySelector('canvas').getContext('2d'), 360, 560, e.genome, a.route);
+  },
+});
+</script>
+</body>
+</html>
